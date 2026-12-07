@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: Delivery API
+  version: 0.1.0
+  description: >
+    REST service between the driver app and Odoo. The app never receives Odoo credentials.
+paths:
+  /health:
+    get:
+      summary: Service is running (does not check Odoo)
+      responses:
+        "200": { description: OK }
+  /auth/login:
+    post:
+      summary: Exchange the driver's username and password for a bearer token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Token issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Token" }
+        "401": { description: Wrong username or password }
+        "422": { description: Missing or invalid fields }
+  /deliveries:
+    get:
+      summary: Open outgoing deliveries, earliest scheduled first
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: One page of deliveries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Delivery" }
+        "401": { description: Missing, invalid or expired token }
+        "502": { description: Odoo unreachable or returned an error }
+  /deliveries/{delivery_id}:
+    get:
+      summary: One outgoing delivery with its address and items
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: delivery_id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Delivery details
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeliveryDetail" }
+        "401": { description: Missing, invalid or expired token }
+        "404": { description: No outgoing delivery with that id }
+        "502": { description: Odoo unreachable or returned an error }
+  /deliveries/{delivery_id}/confirm:
+    post:
+      summary: Confirm a delivery with a photo and location
+      description: >
+        Stores the proof on the delivery in Odoo, then validates it. Safe to retry: once confirmed
+        through this API, repeats return 200 with already_confirmed true and change nothing.
+        A 502 means the outcome is unknown, so send the same request again.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: delivery_id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo, latitude, longitude]
+              properties:
+                photo: { type: string, format: binary, description: "JPEG or PNG, 5 MB at most" }
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "200":
+          description: Delivery is done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, reference, status, already_confirmed]
+                properties:
+                  id: { type: integer }
+                  reference: { type: string }
+                  status: { type: string, const: done }
+                  already_confirmed: { type: boolean }
+        "401": { description: Missing, invalid or expired token }
+        "404": { description: No outgoing delivery with that id }
+        "409": { description: "Not ready, cancelled, completed elsewhere, or needs attention in Odoo" }
+        "413": { description: Photo larger than 5 MB }
+        "415": { description: Photo is not a JPEG or PNG }
+        "422": { description: Missing or invalid fields }
+        "502": { description: Odoo unreachable or returned an error }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Token:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, const: bearer }
+        expires_in: { type: integer, description: Seconds }
+    Delivery:
+      type: object
+      required: [id, reference, status]
+      properties:
+        id: { type: integer }
+        reference: { type: string }
+        status: { type: string, enum: [draft, waiting, confirmed, assigned, done, cancel] }
+        customer: { type: [string, "null"] }
+        scheduled_at: { type: [string, "null"], format: date-time, description: UTC }
+    DeliveryDetail:
+      allOf:
+        - $ref: "#/components/schemas/Delivery"
+        - type: object
+          required: [items]
+          properties:
+            address: { type: [string, "null"] }
+            phone: { type: [string, "null"] }
+            items:
+              type: array
+              items:
+                type: object
+                required: [product, quantity]
+                properties:
+                  product: { type: string }
+                  quantity: { type: number }

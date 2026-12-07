@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+httpx
+pydantic-settings
+PyJWT
+python-multipart
+pytest
+PyYAML
